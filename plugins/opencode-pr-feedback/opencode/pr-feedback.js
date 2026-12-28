@@ -18,22 +18,31 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 
 let tool
-try {
-  tool = (await import("@opencode/plugin")).tool
-} catch {
+for (const spec of [
+  "@opencode/plugin",
+  "@opencode-ai/plugin",
+  "@opencode/plugin/tool",
+  "@opencode-ai/plugin/tool",
+]) {
   try {
-    tool = (await import("@opencode-ai/plugin")).tool
-  } catch {
-    // Bare-object fallback (e.g. plain node test import): identity
-    // tool() plus a minimal zod-shaped schema shim for the args below.
-    const wrap = () => ({
-      describe: () => ({}),
-      int: () => ({ describe: () => ({}) }),
-    })
-    tool = Object.assign((def) => def, {
-      schema: { string: wrap, number: wrap },
-    })
-  }
+    const mod = await import(spec)
+    const cand = mod.tool || mod.default?.tool || (spec.endsWith("/tool") ? mod.default : undefined)
+    if (typeof cand === "function") {
+      tool = cand
+      break
+    }
+  } catch {}
+}
+if (!tool) {
+  // Bare-object fallback (e.g. plain node test import): identity
+  // tool() plus a minimal zod-shaped schema shim for the args below.
+  const wrap = () => ({
+    describe: () => ({}),
+    int: () => ({ describe: () => ({}) }),
+  })
+  tool = Object.assign((def) => def, {
+    schema: { string: wrap, number: wrap },
+  })
 }
 
 const HOME = homedir()
@@ -324,4 +333,9 @@ export const PRFeedbackPlugin = async ({ client, directory }) => {
   }
 }
 
-export default PRFeedbackPlugin
+// OpenCode v2 plugin modules expect a default-export definition
+// object {id, setup}; a bare function default fails schema checks.
+export default {
+  id: "pr-feedback",
+  setup: PRFeedbackPlugin,
+}
