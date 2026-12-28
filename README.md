@@ -1,16 +1,17 @@
 # llm-editor-plugins
 
-Plugins and small tools for LLM-assisted editors (OpenCode today;
-VS Code and others as they come up). This repo is intentionally
-separate from tool-specific servers such as org-mcp: plugins here
-watch, notify, and bridge between the editor/agent and external
-systems, rather than serving domain data.
+Plugins and small tools for LLM-assisted editors (OpenCode, Copilot
+CLI/app, and VS Code today; Zed as a stretch via ACP external
+agents). This repo is intentionally separate from tool-specific
+servers such as org-mcp: plugins here watch, notify, and bridge
+between the editor/agent and external systems, rather than serving
+domain data.
 
 ## Plugins
 
 | Plugin | What it does |
 |---|---|
-| [opencode-pr-feedback](plugins/opencode-pr-feedback/) | OpenCode plugin (`/watchpr`) + standalone watcher: watches a GitHub PR for new reviews/comments and prompts the agent session as soon as feedback lands |
+| [pr-feedback](plugins/pr-feedback/) | Watch a GitHub PR for new reviews/comments and wake the agent session as soon as feedback lands. One shared watch engine with adapters per harness: OpenCode plugin, Copilot CLI/App extension, VS Code Agent Plugin (+ daemon inbox), standalone `watch.sh` fallback |
 
 More plugins will land here as they are extracted or written —
 each gets a directory under `plugins/` with its own README,

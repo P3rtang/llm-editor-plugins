@@ -1,0 +1,7 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "pr-feedback",
+  "version": "1.0.0",
+  "description": "Watch a GitHub PR and wake the agent session with new review/comment feedback (daemon + inbox-drain hooks for VS Code and the Copilot app; Copilot CLI also gets the proactive extension from ../copilot/)",
+  "repository": "https://github.com/P3rtang/llm-editor-plugins"
+}

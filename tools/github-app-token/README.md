@@ -88,7 +88,7 @@ Rules:
 
   Never persist a token in `.git/config` (no token-bearing remote URLs).
 - PR-feedback watcher: run it with `PR_FEEDBACK_MINT` pointing at
-  `mint-token.sh` (see `plugins/opencode-pr-feedback/`); it mints
+  `mint-token.sh` (see `plugins/pr-feedback/`); it mints
   per check internally.
 - `/user` answering 403 for installation tokens is expected — they
   authenticate as the app installation, not a user.

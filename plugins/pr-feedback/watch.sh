@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# opencode-pr-feedback: watch a GitHub PR for new feedback and exit
+# pr-feedback watch.sh: watch a GitHub PR for new feedback and exit
 # (with the new items printed) as soon as something lands. The exit is
 # the notification: run it as an OpenCode background shell command and
 # session completion wakes the agent, which then fetches full details.

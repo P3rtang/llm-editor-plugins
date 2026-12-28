@@ -1,0 +1,15 @@
+[Unit]
+Description=GitHub PR-feedback watch daemon (llm-editor-plugins)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/node %h/projects/llm-editor-plugins/plugins/pr-feedback/daemon.mjs run
+Restart=on-failure
+RestartSec=5
+# Delivers to the inbox file; harness hooks (drain-inbox.cjs) wake
+# sessions. State/inbox: ~/.local/state/llm-editor-plugins/.
+
+[Install]
+WantedBy=default.target

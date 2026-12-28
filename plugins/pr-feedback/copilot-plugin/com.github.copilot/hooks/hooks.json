@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "type": "command",
+        "command": "node \"${PLUGIN_ROOT}/scripts/drain-inbox.cjs\"",
+        "env": { "PR_FEEDBACK_HOOK_EVENT": "sessionStart" },
+        "timeoutSec": 10
+      }
+    ],
+    "agentStop": [
+      {
+        "type": "command",
+        "command": "node \"${PLUGIN_ROOT}/scripts/drain-inbox.cjs\"",
+        "env": { "PR_FEEDBACK_HOOK_EVENT": "agentStop" },
+        "timeoutSec": 10
+      }
+    ]
+  }
+}
