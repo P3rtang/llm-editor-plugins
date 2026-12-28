@@ -29,8 +29,21 @@ if [ -z "$REPO" ] || [ -z "$PR" ]; then
 fi
 command -v gh >/dev/null 2>&1 || { echo "error: gh CLI not found in PATH" >&2; exit 2; }
 
+# ghapi runs gh with a freshly minted GitHub App installation token
+# when PR_FEEDBACK_MINT points at a minter script (see
+# tools/github-app-token/mint-token.sh; it caches internally, so
+# per-call minting is cheap and tokens never expire under us).
+# Without it, plain `gh` auth is used.
+ghapi() {
+  if [ -n "${PR_FEEDBACK_MINT:-}" ]; then
+    GH_TOKEN=$("$PR_FEEDBACK_MINT") gh api "$@"
+  else
+    gh api "$@"
+  fi
+}
+
 max_field() { # endpoint, time-field -> latest timestamp or ""
-  gh api "$1" --jq "[.[].$2 // empty] | max // \"\"" 2>/dev/null || echo ""
+  ghapi "$1" --jq "[.[].$2 // empty] | max // \"\"" 2>/dev/null || echo ""
 }
 
 flag_mtime() { stat -c %Y "$FLAG" 2>/dev/null || echo 0; }
@@ -45,17 +58,17 @@ check_new() {
 
   if [ -n "$cur_issue" ] && [[ "$cur_issue" > "${base_issue:-}" ]]; then
     echo "== NEW issue comments on $REPO#$PR (since ${base_issue:-start}) =="
-    gh api "repos/$REPO/issues/$PR/comments" --jq ".[] | select(.created_at > \"${base_issue:-}\") | {user:.user.login, created_at, html_url, body:.body[0:1500]}"
+    ghapi "repos/$REPO/issues/$PR/comments" --jq ".[] | select(.created_at > \"${base_issue:-}\") | {user:.user.login, created_at, html_url, body:.body[0:1500]}"
     found=1
   fi
   if [ -n "$cur_rc" ] && [[ "$cur_rc" > "${base_rc:-}" ]]; then
     echo "== NEW review comments on $REPO#$PR (since ${base_rc:-start}) =="
-    gh api "repos/$REPO/pulls/$PR/comments" --jq ".[] | select(.created_at > \"${base_rc:-}\") | {user:.user.login, created_at, html_url, path, body:.body[0:1500]}"
+    ghapi "repos/$REPO/pulls/$PR/comments" --jq ".[] | select(.created_at > \"${base_rc:-}\") | {user:.user.login, created_at, html_url, path, body:.body[0:1500]}"
     found=1
   fi
   if [ -n "$cur_rev" ] && [[ "$cur_rev" > "${base_rev:-}" ]]; then
     echo "== NEW reviews on $REPO#$PR (since ${base_rev:-start}) =="
-    gh api "repos/$REPO/pulls/$PR/reviews" --jq ".[] | select(.submitted_at != null and .submitted_at > \"${base_rev:-}\") | {user:.user.login, submitted_at, state, html_url, body:.body[0:1500]}"
+    ghapi "repos/$REPO/pulls/$PR/reviews" --jq ".[] | select(.submitted_at != null and .submitted_at > \"${base_rev:-}\") | {user:.user.login, submitted_at, state, html_url, body:.body[0:1500]}"
     found=1
   fi
   [ "$found" = "1" ]
