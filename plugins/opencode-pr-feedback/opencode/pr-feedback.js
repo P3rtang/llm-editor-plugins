@@ -1,0 +1,327 @@
+// pr-feedback: OpenCode plugin that watches a GitHub PR for new
+// reviews/comments and prompts the agent session the moment feedback
+// lands — no hand-run background shell script needed.
+//
+// Usage once installed (this file in ~/.config/opencode/plugins/,
+// OpenCode restarted):
+//   /watchpr P3rtang/org-mcp#59     (or /watchpr 59 in that repo)
+// or ask the agent to call the pr_feedback_watch tool directly.
+//
+// Polling uses the p3rtang-agent GitHub App installation token
+// (minted in-process from ~/.config/llm-agent/app.env +
+// github-app.pem; see ../tools/github-app-token). The webhook
+// receiver's flag file is also watched, so tunnel deliveries wake
+// the check in ~1s; the poll interval is the fallback.
+import { createSign } from "node:crypto"
+import { readFileSync, statSync } from "node:fs"
+import { homedir } from "node:os"
+import { join } from "node:path"
+
+let tool
+try {
+  tool = (await import("@opencode/plugin")).tool
+} catch {
+  try {
+    tool = (await import("@opencode-ai/plugin")).tool
+  } catch {
+    // Bare-object fallback (e.g. plain node test import): identity
+    // tool() plus a minimal zod-shaped schema shim for the args below.
+    const wrap = () => ({
+      describe: () => ({}),
+      int: () => ({ describe: () => ({}) }),
+    })
+    tool = Object.assign((def) => def, {
+      schema: { string: wrap, number: wrap },
+    })
+  }
+}
+
+const HOME = homedir()
+const APP_ENV_FILE =
+  process.env.GH_APP_ENV_FILE || join(HOME, ".config/llm-agent/app.env")
+const PEM_FILE =
+  process.env.GH_APP_PEM || join(HOME, ".config/llm-agent/github-app.pem")
+const FLAG_FILE =
+  process.env.PR_FEEDBACK_FLAG || "/tmp/opencode/pr-feedback-new"
+const POLL_MS = Number(process.env.PR_FEEDBACK_POLL_MS || 45000)
+
+function readAppEnv() {
+  const env = { ...process.env }
+  try {
+    for (const line of readFileSync(APP_ENV_FILE, "utf8").split("\n")) {
+      const m = line.match(/^\s*([A-Z_][A-Z0-9_]*)=(.*)$/)
+      if (m && !env[m[1]]) env[m[1]] = m[2].trim()
+    }
+  } catch {}
+  return env
+}
+
+function b64url(input) {
+  return Buffer.from(input).toString("base64url")
+}
+
+// Mint (and cache) a GitHub App installation token. Returns null on
+// any failure; callers fall back to unauthenticated reads, which is
+// fine for polling public PRs.
+let cachedToken = null
+async function mintToken() {
+  const now = Date.now()
+  if (cachedToken && cachedToken.expiresAt > now + 60000) {
+    return cachedToken.token
+  }
+  try {
+    const env = readAppEnv()
+    const appId = env.GH_APP_ID
+    const installId = env.GH_APP_INSTALL_ID
+    if (!appId || !installId) return null
+    const pem = readFileSync(env.GH_APP_PEM || PEM_FILE, "utf8")
+    const iat = Math.floor(now / 1000) - 60
+    const header = b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }))
+    const payload = b64url(JSON.stringify({ iat, exp: iat + 600, iss: appId }))
+    const signer = createSign("RSA-SHA256")
+    signer.update(`${header}.${payload}`)
+    const jwt = `${header}.${payload}.${signer.sign(pem).toString("base64url")}`
+    const res = await fetch(
+      `https://api.github.com/app/installations/${installId}/access_tokens`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${jwt}`,
+          Accept: "application/vnd.github+json",
+        },
+      },
+    )
+    if (!res.ok) return null
+    const data = await res.json()
+    cachedToken = {
+      token: data.token,
+      expiresAt: Date.parse(data.expires_at),
+    }
+    return cachedToken.token
+  } catch {
+    return null
+  }
+}
+
+async function ghGet(path) {
+  const token = await mintToken()
+  const res = await fetch(`https://api.github.com${path}`, {
+    headers: {
+      Accept: "application/vnd.github+json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  })
+  if (!res.ok) throw new Error(`GitHub ${res.status} on ${path}`)
+  return res.json()
+}
+
+function maxTime(items, field) {
+  let max = ""
+  for (const item of items) {
+    const t = item[field]
+    if (t && t > max) max = t
+  }
+  return max
+}
+
+// Fetch all three feedback endpoints; return items newer than base.
+async function fetchNew(repo, pr, base) {
+  const found = []
+  const checks = [
+    {
+      label: "issue comment",
+      path: `/repos/${repo}/issues/${pr}/comments`,
+      field: "created_at",
+      base: base.issue,
+      url: (i) => i.html_url,
+      user: (i) => i.user?.login,
+      body: (i) => i.body || "",
+    },
+    {
+      label: "review comment",
+      path: `/repos/${repo}/pulls/${pr}/comments`,
+      field: "created_at",
+      base: base.reviewComments,
+      url: (i) => i.html_url,
+      user: (i) => i.user?.login,
+      body: (i) => i.body || "",
+    },
+    {
+      label: "review",
+      path: `/repos/${repo}/pulls/${pr}/reviews`,
+      field: "submitted_at",
+      base: base.reviews,
+      url: (i) => i.html_url,
+      user: (i) => i.user?.login,
+      body: (i) => i.body || "",
+    },
+  ]
+  for (const check of checks) {
+    const items = await ghGet(check.path)
+    for (const item of items) {
+      const t = item[check.field]
+      if (t && t > (check.base || "")) {
+        found.push(
+          `- ${check.label} by ${check.user(item)} at ${t}: ${check.url(item)}\n  ${(check.body(item) || "").slice(0, 500)}`,
+        )
+      }
+    }
+  }
+  return found
+}
+
+async function fetchBaseline(repo, pr) {
+  const [issue, reviewComments, reviews] = await Promise.all([
+    ghGet(`/repos/${repo}/issues/${pr}/comments`),
+    ghGet(`/repos/${repo}/pulls/${pr}/comments`),
+    ghGet(`/repos/${repo}/pulls/${pr}/reviews`),
+  ])
+  return {
+    issue: maxTime(issue, "created_at"),
+    reviewComments: maxTime(reviewComments, "created_at"),
+    reviews: maxTime(reviews, "submitted_at"),
+  }
+}
+
+export const PRFeedbackPlugin = async ({ client, directory }) => {
+  const watches = new Map()
+  let lastSessionID = null
+  let lastDirectory = directory
+
+  async function log(message) {
+    try {
+      await client.app.log({
+        body: { service: "pr-feedback", level: "info", message },
+      })
+    } catch {}
+  }
+
+  async function notify(watch, found) {
+    const { repo, pr } = watch
+    const text = [
+      `New GitHub PR feedback on ${repo}#${pr}:`,
+      ...found,
+      ``,
+      `Fetch the full review thread and address each item. Reply as p3rtang-agent[bot]: mint a token (source ~/.config/llm-agent/app.env, then ~/projects/llm-editor-plugins/tools/github-app-token/mint-token.sh) and use GH_TOKEN for gh replies — never bare personal gh. See ~/.config/opencode/AGENTS.md.`,
+    ].join("\n")
+    try {
+      await client.tui.showToast({
+        body: { title: "PR feedback", message: `${repo}#${pr} has new feedback`, type: "info" },
+      })
+    } catch {}
+    const prompt = client.session.promptAsync || client.session.prompt
+    await prompt.call(client.session, {
+      path: { id: watch.sessionID },
+      ...(watch.directory ? { query: { directory: watch.directory } } : {}),
+      body: { parts: [{ type: "text", text }] },
+    })
+    await log(`notified session ${watch.sessionID} about ${repo}#${pr}`)
+  }
+
+  function stopWatch(key) {
+    const watch = watches.get(key)
+    if (!watch) return false
+    clearInterval(watch.timer)
+    clearInterval(watch.flagTimer)
+    watches.delete(key)
+    return true
+  }
+
+  async function check(watch) {
+    try {
+      const found = await fetchNew(watch.repo, watch.pr, watch.base)
+      if (found.length > 0) {
+        stopWatch(`${watch.repo}#${watch.pr}`)
+        await notify(watch, found)
+        return true
+      }
+    } catch (err) {
+      await log(`check failed for ${watch.repo}#${watch.pr}: ${err.message}`)
+    }
+    return false
+  }
+
+  async function startWatch(repo, pr, sessionID, dir) {
+    const key = `${repo}#${pr}`
+    if (watches.has(key)) return `${key} is already being watched`
+    const base = await fetchBaseline(repo, pr)
+    const watch = {
+      repo,
+      pr,
+      base,
+      sessionID: sessionID || lastSessionID,
+      directory: dir || lastDirectory,
+      timer: null,
+      flagTimer: null,
+    }
+    if (!watch.sessionID) {
+      return `cannot watch ${key}: no session known yet (send a message first, or call via the tool inside a session)`
+    }
+    let consumedFlag = 0
+    try {
+      consumedFlag = statSync(FLAG_FILE).mtimeMs
+    } catch {}
+    watch.timer = setInterval(() => check(watch), POLL_MS)
+    watch.timer.unref?.()
+    watch.flagTimer = setInterval(() => {
+      try {
+        const mtime = statSync(FLAG_FILE).mtimeMs
+        if (mtime !== consumedFlag) {
+          consumedFlag = mtime
+          check(watch)
+        }
+      } catch {}
+    }, 1000)
+    watch.flagTimer.unref?.()
+    watches.set(key, watch)
+    await log(`watching ${key} for session ${watch.sessionID}`)
+    return `watching ${key} for new feedback (poll ${POLL_MS}ms + webhook flag ${FLAG_FILE}); the session will be prompted automatically when feedback lands`
+  }
+
+  return {
+    config: async (cfg) => {
+      cfg.command = cfg.command || {}
+      cfg.command.watchpr = {
+        description: "Watch a GitHub PR for feedback and wake this session when it lands",
+        template:
+          "Start watching GitHub PR $ARGUMENTS for new feedback with the pr_feedback_watch tool. $ARGUMENTS is either `owner/repo#number` or just the PR number (derive the repo from the git remote in that case). Confirm what you armed and that you will be prompted automatically when feedback arrives.",
+      }
+    },
+    event: async ({ event }) => {
+      if (event.type === "session.created") {
+        lastSessionID = event.properties?.info?.id || lastSessionID
+      }
+    },
+    "chat.message": async (input) => {
+      if (input.sessionID) lastSessionID = input.sessionID
+    },
+    tool: {
+      pr_feedback_watch: tool({
+        description:
+          "Arm a watcher for new GitHub PR reviews/comments. When feedback lands, this session is prompted automatically with the new items (one-shot: the watch stops after firing). Use /watchpr <owner/repo#number|number> instead of hand-starting watch.sh.",
+        args: {
+          repo: tool.schema.string().describe("owner/repo, e.g. P3rtang/org-mcp"),
+          pr: tool.schema.number().int().describe("Pull request number"),
+        },
+        execute: async (args, context) => {
+          if (context?.sessionID) lastSessionID = context.sessionID
+          if (context?.directory) lastDirectory = context.directory
+          return startWatch(args.repo, args.pr, context?.sessionID, context?.directory)
+        },
+      }),
+      pr_feedback_unwatch: tool({
+        description: "Stop an armed pr_feedback_watch watcher for a PR.",
+        args: {
+          repo: tool.schema.string().describe("owner/repo"),
+          pr: tool.schema.number().int().describe("Pull request number"),
+        },
+        execute: async (args) => {
+          const key = `${args.repo}#${args.pr}`
+          return stopWatch(key) ? `stopped watching ${key}` : `${key} was not being watched`
+        },
+      }),
+    },
+  }
+}
+
+export default PRFeedbackPlugin

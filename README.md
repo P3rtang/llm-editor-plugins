@@ -10,7 +10,7 @@ systems, rather than serving domain data.
 
 | Plugin | What it does |
 |---|---|
-| [opencode-pr-feedback](plugins/opencode-pr-feedback/) | Watches a GitHub PR for new reviews/comments and notifies the agent session as soon as feedback lands |
+| [opencode-pr-feedback](plugins/opencode-pr-feedback/) | OpenCode plugin (`/watchpr`) + standalone watcher: watches a GitHub PR for new reviews/comments and prompts the agent session as soon as feedback lands |
 
 More plugins will land here as they are extracted or written —
 each gets a directory under `plugins/` with its own README,

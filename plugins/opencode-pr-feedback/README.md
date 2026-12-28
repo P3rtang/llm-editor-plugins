@@ -72,15 +72,27 @@ Requires `gh` authenticated against the target repo. Exit codes:
 Poll failures (network, auth) are retried silently; the watcher only
 ever exits on feedback or being killed.
 
-## Plugin roadmap
+## OpenCode plugin (preferred)
 
-Wrap this watcher in a real OpenCode plugin so starting a watch is a
-command (`/watchpr 59`) instead of a hand-run background shell:
+`opencode/pr-feedback.js` is a server plugin implementing the same
+watch natively (no shell script, no `gh` subprocess):
 
-- plugin spawns `watch.sh` for the current repo/PR,
-- on exit, toasts the user and prompts the active session with the
-  new feedback summary (via the plugin client's session API),
-- re-arms automatically if a new watch is requested after feedback
-  was consumed.
+- `/watchpr <owner/repo#number|number>` command, or the agent-facing
+  `pr_feedback_watch` / `pr_feedback_unwatch` tools,
+- polls the three feedback endpoints with a minted
+  `p3rtang-agent[bot]` installation token (in-process JWT via
+  `~/.config/llm-agent/app.env` + `github-app.pem`, cached ~1h),
+- also watches the webhook receiver's flag file every second,
+- on new feedback: toasts, prompts the armed session with the new
+  items, and stops (one-shot; re-arm with `/watchpr`).
 
-Until then the shell watcher is the whole plugin.
+Install:
+
+```sh
+cp plugins/opencode-pr-feedback/opencode/pr-feedback.js ~/.config/opencode/plugins/pr-feedback.js
+# then restart OpenCode
+```
+
+Env overrides: `GH_APP_ENV_FILE`, `GH_APP_PEM`, `PR_FEEDBACK_FLAG`,
+`PR_FEEDBACK_POLL_MS`. The shell watcher above remains as a
+standalone fallback (e.g. outside OpenCode).
