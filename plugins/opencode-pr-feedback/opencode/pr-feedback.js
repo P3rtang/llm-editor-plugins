@@ -189,8 +189,33 @@ async function setup(ctx) {
   const locationDir = ctx.location?.directory
 
   async function log(message) {
+    // V2 ctx.app is just {name, version, channel} — no log method.
+    // console output lands in the server log.
+    console.log(`[pr-feedback] ${message}`)
+  }
+
+  // Persist armed watches in plugin storage. Setup re-runs on every
+  // hot reload (and process restart restores from storage), which
+  // disposes the previous instance's timers — without this, an
+  // armed watch silently vanishes on reload and never fires.
+  const STATE_KEY = "watches"
+  async function loadState() {
     try {
-      await ctx.app?.log?.({ service: "pr-feedback", level: "info", message })
+      const value = await ctx.storage?.get?.(STATE_KEY)
+      return Array.isArray(value) ? value : []
+    } catch {
+      return []
+    }
+  }
+  async function saveState() {
+    try {
+      const entries = [...watches.values()].map((w) => ({
+        repo: w.repo,
+        pr: w.pr,
+        sessionID: w.sessionID,
+        base: w.base,
+      }))
+      await ctx.storage?.set?.(STATE_KEY, entries)
     } catch {}
   }
 
@@ -212,7 +237,28 @@ async function setup(ctx) {
     clearInterval(watch.timer)
     clearInterval(watch.flagTimer)
     watches.delete(key)
+    void saveState()
     return true
+  }
+
+  function armWatch(watch) {
+    let consumedFlag = 0
+    try {
+      consumedFlag = statSync(FLAG_FILE).mtimeMs
+    } catch {}
+    watch.timer = setInterval(() => check(watch), POLL_MS)
+    watch.timer.unref?.()
+    watch.flagTimer = setInterval(() => {
+      try {
+        const mtime = statSync(FLAG_FILE).mtimeMs
+        if (mtime !== consumedFlag) {
+          consumedFlag = mtime
+          check(watch)
+        }
+      } catch {}
+    }, 1000)
+    watch.flagTimer.unref?.()
+    watches.set(`${watch.repo}#${watch.pr}`, watch)
   }
 
   async function check(watch) {
@@ -238,25 +284,26 @@ async function setup(ctx) {
     }
     const base = await fetchBaseline(repo, pr)
     const watch = { repo, pr, base, sessionID, timer: null, flagTimer: null }
-    let consumedFlag = 0
-    try {
-      consumedFlag = statSync(FLAG_FILE).mtimeMs
-    } catch {}
-    watch.timer = setInterval(() => check(watch), POLL_MS)
-    watch.timer.unref?.()
-    watch.flagTimer = setInterval(() => {
-      try {
-        const mtime = statSync(FLAG_FILE).mtimeMs
-        if (mtime !== consumedFlag) {
-          consumedFlag = mtime
-          check(watch)
-        }
-      } catch {}
-    }, 1000)
-    watch.flagTimer.unref?.()
-    watches.set(key, watch)
+    armWatch(watch)
+    await saveState()
     await log(`watching ${key} for session ${sessionID}`)
     return `watching ${key} for new feedback (poll ${POLL_MS}ms + webhook flag ${FLAG_FILE}); this session will be prompted automatically when feedback lands`
+  }
+
+  // Restore watches persisted by a previous plugin instance.
+  for (const saved of await loadState()) {
+    const key = `${saved?.repo}#${saved?.pr}`
+    if (saved?.repo && saved?.pr && saved?.sessionID && saved?.base && !watches.has(key)) {
+      armWatch({
+        repo: saved.repo,
+        pr: saved.pr,
+        base: saved.base,
+        sessionID: saved.sessionID,
+        timer: null,
+        flagTimer: null,
+      })
+      await log(`restored watch ${key} for session ${saved.sessionID}`)
+    }
   }
 
   // Track the latest session as a fallback prompt target.
