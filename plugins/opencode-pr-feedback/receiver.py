@@ -94,6 +94,7 @@ def extract(event: str, payload: dict) -> dict | None:
         "sender": sender,
         "url": url,
         "action": payload.get("action", ""),
+        "merged": bool(pr.get("merged")),
     }
 
 
@@ -145,7 +146,11 @@ class Handler(BaseHTTPRequestHandler):
             self._reply(400, b"bad json\n")
             return
 
-        record = extract(event, payload) if event in INTERESTING else None
+        # PR closed/merged is interesting too: it wakes the watcher
+        # so it can terminate itself instead of polling a dead PR.
+        record = None
+        if event in INTERESTING or (event == "pull_request" and payload.get("action") == "closed"):
+            record = extract(event, payload)
         if record:
             LOG.parent.mkdir(parents=True, exist_ok=True)
             with LOG.open("a") as fh:

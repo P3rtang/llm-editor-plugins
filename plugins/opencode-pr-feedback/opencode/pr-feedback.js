@@ -262,15 +262,27 @@ async function setup(ctx) {
   }
 
   async function check(watch) {
+    const key = `${watch.repo}#${watch.pr}`
     try {
+      // Terminate on merge/close: a closed PR gets no more feedback
+      // worth waking for. The webhook flag usually beats this poll
+      // to it; the state check is the fallback when it doesn't.
+      const prInfo = await ghGet(`/repos/${watch.repo}/pulls/${watch.pr}`)
       const found = await fetchNew(watch.repo, watch.pr, watch.base)
       if (found.length > 0) {
-        stopWatch(`${watch.repo}#${watch.pr}`)
+        stopWatch(key)
         await notify(watch, found)
         return true
       }
+      if (prInfo.state === "closed") {
+        stopWatch(key)
+        await log(
+          `watch stopped: ${key} is closed${prInfo.merged ? " (merged)" : ""}`,
+        )
+        return true
+      }
     } catch (err) {
-      await log(`check failed for ${watch.repo}#${watch.pr}: ${err.message}`)
+      await log(`check failed for ${key}: ${err.message}`)
     }
     return false
   }
@@ -282,7 +294,14 @@ async function setup(ctx) {
     if (!sessionID) {
       return `cannot watch ${key}: no session known yet (call from within a session, or use /watchpr)`
     }
-    const base = await fetchBaseline(repo, pr)
+    const [base, prInfo] = await Promise.all([
+      fetchBaseline(repo, pr),
+      ghGet(`/repos/${repo}/pulls/${pr}`),
+    ]).catch(() => [null, null])
+    if (!base) return `cannot watch ${key}: failed to fetch PR state/baseline from GitHub`
+    if (prInfo?.state === "closed") {
+      return `${key} is already closed${prInfo.merged ? " (merged)" : ""}; not watching`
+    }
     const watch = { repo, pr, base, sessionID, timer: null, flagTimer: null }
     armWatch(watch)
     await saveState()
