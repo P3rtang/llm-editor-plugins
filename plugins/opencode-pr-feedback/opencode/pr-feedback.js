@@ -1,49 +1,25 @@
-// pr-feedback: OpenCode plugin that watches a GitHub PR for new
+// pr-feedback: OpenCode V2 plugin that watches a GitHub PR for new
 // reviews/comments and prompts the agent session the moment feedback
 // lands — no hand-run background shell script needed.
 //
-// Usage once installed (this file in ~/.config/opencode/plugins/,
-// OpenCode restarted):
+// Usage once installed (this file in ~/.config/opencode/plugins/):
 //   /watchpr P3rtang/org-mcp#59     (or /watchpr 59 in that repo)
 // or ask the agent to call the pr_feedback_watch tool directly.
 //
 // Polling uses the p3rtang-agent GitHub App installation token
 // (minted in-process from ~/.config/llm-agent/app.env +
-// github-app.pem; see ../tools/github-app-token). The webhook
+// github-app.pem; see ../../../tools/github-app-token). The webhook
 // receiver's flag file is also watched, so tunnel deliveries wake
 // the check in ~1s; the poll interval is the fallback.
 import { createSign } from "node:crypto"
+import { execFileSync } from "node:child_process"
 import { readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
-let tool
-for (const spec of [
-  "@opencode/plugin",
-  "@opencode-ai/plugin",
-  "@opencode/plugin/tool",
-  "@opencode-ai/plugin/tool",
-]) {
-  try {
-    const mod = await import(spec)
-    const cand = mod.tool || mod.default?.tool || (spec.endsWith("/tool") ? mod.default : undefined)
-    if (typeof cand === "function") {
-      tool = cand
-      break
-    }
-  } catch {}
-}
-if (!tool) {
-  // Bare-object fallback (e.g. plain node test import): identity
-  // tool() plus a minimal zod-shaped schema shim for the args below.
-  const wrap = () => ({
-    describe: () => ({}),
-    int: () => ({ describe: () => ({}) }),
-  })
-  tool = Object.assign((def) => def, {
-    schema: { string: wrap, number: wrap },
-  })
-}
+// NOTE: no Plugin.define() wrapper — in this runtime it returns an
+// Effect object the promise loader then tries to call as a function.
+// A plain {id, setup} default export is the working shape.
 
 const HOME = homedir()
 const APP_ENV_FILE =
@@ -102,10 +78,7 @@ async function mintToken() {
     )
     if (!res.ok) return null
     const data = await res.json()
-    cachedToken = {
-      token: data.token,
-      expiresAt: Date.parse(data.expires_at),
-    }
+    cachedToken = { token: data.token, expiresAt: Date.parse(data.expires_at) }
     return cachedToken.token
   } catch {
     return null
@@ -192,16 +165,32 @@ async function fetchBaseline(repo, pr) {
   }
 }
 
-export const PRFeedbackPlugin = async ({ client, directory }) => {
+// Parse "owner/repo#59" or bare "59" (repo from the directory's git
+// remote) into {repo, pr}.
+function parseWatchArg(text, directory) {
+  const arg = String(text || "").trim().split(/\s+/)[0] || ""
+  const hash = arg.match(/^(.+)#(\d+)$/)
+  if (hash) return { repo: hash[1], pr: Number(hash[2]) }
+  const bare = arg.match(/^(\d+)$/)
+  if (!bare) return null
+  try {
+    const url = execFileSync("git", ["-C", directory, "remote", "get-url", "origin"], {
+      encoding: "utf8",
+    }).trim()
+    const m = url.match(/github\.com[:/]([^/]+)\/(.+?)(?:\.git)?$/)
+    if (m) return { repo: `${m[1]}/${m[2]}`, pr: Number(bare[1]) }
+  } catch {}
+  return null
+}
+
+async function setup(ctx) {
   const watches = new Map()
   let lastSessionID = null
-  let lastDirectory = directory
+  const locationDir = ctx.location?.directory
 
   async function log(message) {
     try {
-      await client.app.log({
-        body: { service: "pr-feedback", level: "info", message },
-      })
+      await ctx.app?.log?.({ service: "pr-feedback", level: "info", message })
     } catch {}
   }
 
@@ -213,17 +202,7 @@ export const PRFeedbackPlugin = async ({ client, directory }) => {
       ``,
       `Fetch the full review thread and address each item. Reply as p3rtang-agent[bot]: mint a token (source ~/.config/llm-agent/app.env, then ~/projects/llm-editor-plugins/tools/github-app-token/mint-token.sh) and use GH_TOKEN for gh replies — never bare personal gh. See ~/.config/opencode/AGENTS.md.`,
     ].join("\n")
-    try {
-      await client.tui.showToast({
-        body: { title: "PR feedback", message: `${repo}#${pr} has new feedback`, type: "info" },
-      })
-    } catch {}
-    const prompt = client.session.promptAsync || client.session.prompt
-    await prompt.call(client.session, {
-      path: { id: watch.sessionID },
-      ...(watch.directory ? { query: { directory: watch.directory } } : {}),
-      body: { parts: [{ type: "text", text }] },
-    })
+    await ctx.session.prompt({ sessionID: watch.sessionID, text, delivery: "steer" })
     await log(`notified session ${watch.sessionID} about ${repo}#${pr}`)
   }
 
@@ -250,22 +229,15 @@ export const PRFeedbackPlugin = async ({ client, directory }) => {
     return false
   }
 
-  async function startWatch(repo, pr, sessionID, dir) {
+  async function startWatch(repo, pr, sessionID) {
     const key = `${repo}#${pr}`
     if (watches.has(key)) return `${key} is already being watched`
+    if (!sessionID) sessionID = lastSessionID
+    if (!sessionID) {
+      return `cannot watch ${key}: no session known yet (call from within a session, or use /watchpr)`
+    }
     const base = await fetchBaseline(repo, pr)
-    const watch = {
-      repo,
-      pr,
-      base,
-      sessionID: sessionID || lastSessionID,
-      directory: dir || lastDirectory,
-      timer: null,
-      flagTimer: null,
-    }
-    if (!watch.sessionID) {
-      return `cannot watch ${key}: no session known yet (send a message first, or call via the tool inside a session)`
-    }
+    const watch = { repo, pr, base, sessionID, timer: null, flagTimer: null }
     let consumedFlag = 0
     try {
       consumedFlag = statSync(FLAG_FILE).mtimeMs
@@ -283,59 +255,87 @@ export const PRFeedbackPlugin = async ({ client, directory }) => {
     }, 1000)
     watch.flagTimer.unref?.()
     watches.set(key, watch)
-    await log(`watching ${key} for session ${watch.sessionID}`)
-    return `watching ${key} for new feedback (poll ${POLL_MS}ms + webhook flag ${FLAG_FILE}); the session will be prompted automatically when feedback lands`
+    await log(`watching ${key} for session ${sessionID}`)
+    return `watching ${key} for new feedback (poll ${POLL_MS}ms + webhook flag ${FLAG_FILE}); this session will be prompted automatically when feedback lands`
   }
 
-  return {
-    config: async (cfg) => {
-      cfg.command = cfg.command || {}
-      cfg.command.watchpr = {
-        description: "Watch a GitHub PR for feedback and wake this session when it lands",
-        template:
-          "Start watching GitHub PR $ARGUMENTS for new feedback with the pr_feedback_watch tool. $ARGUMENTS is either `owner/repo#number` or just the PR number (derive the repo from the git remote in that case). Confirm what you armed and that you will be prompted automatically when feedback arrives.",
+  // Track the latest session as a fallback prompt target.
+  try {
+    await ctx.session.hook?.("prompt", (event) => {
+      if (event.sessionID) lastSessionID = event.sessionID
+    })
+  } catch {}
+  ;(async () => {
+    try {
+      for await (const event of ctx.event.subscribe()) {
+        if (event.type === "session.created") {
+          lastSessionID = event.properties?.info?.id || lastSessionID
+        }
       }
-    },
-    event: async ({ event }) => {
-      if (event.type === "session.created") {
-        lastSessionID = event.properties?.info?.id || lastSessionID
-      }
-    },
-    "chat.message": async (input) => {
-      if (input.sessionID) lastSessionID = input.sessionID
-    },
-    tool: {
-      pr_feedback_watch: tool({
-        description:
-          "Arm a watcher for new GitHub PR reviews/comments. When feedback lands, this session is prompted automatically with the new items (one-shot: the watch stops after firing). Use /watchpr <owner/repo#number|number> instead of hand-starting watch.sh.",
-        args: {
-          repo: tool.schema.string().describe("owner/repo, e.g. P3rtang/org-mcp"),
-          pr: tool.schema.number().int().describe("Pull request number"),
+    } catch {}
+  })()
+
+  await ctx.tool.transform((editor) => {
+    editor.add({
+      name: "pr_feedback_watch",
+      description:
+        "Arm a watcher for new GitHub PR reviews/comments. When feedback lands, this session is prompted automatically with the new items (one-shot: the watch stops after firing). Prefer this over hand-starting watch.sh.",
+      input: {
+        type: "object",
+        properties: {
+          repo: { type: "string", description: "owner/repo, e.g. P3rtang/org-mcp" },
+          pr: { type: "integer", description: "Pull request number" },
         },
-        execute: async (args, context) => {
-          if (context?.sessionID) lastSessionID = context.sessionID
-          if (context?.directory) lastDirectory = context.directory
-          return startWatch(args.repo, args.pr, context?.sessionID, context?.directory)
+        required: ["repo", "pr"],
+        additionalProperties: false,
+      },
+      execute: async (input, context) => {
+        if (context?.sessionID) lastSessionID = context.sessionID
+        const text = await startWatch(input.repo, input.pr, context?.sessionID)
+        return { content: [{ type: "text", text }] }
+      },
+    })
+    editor.add({
+      name: "pr_feedback_unwatch",
+      description: "Stop an armed pr_feedback_watch watcher for a PR.",
+      input: {
+        type: "object",
+        properties: {
+          repo: { type: "string", description: "owner/repo" },
+          pr: { type: "integer", description: "Pull request number" },
         },
-      }),
-      pr_feedback_unwatch: tool({
-        description: "Stop an armed pr_feedback_watch watcher for a PR.",
-        args: {
-          repo: tool.schema.string().describe("owner/repo"),
-          pr: tool.schema.number().int().describe("Pull request number"),
-        },
-        execute: async (args) => {
-          const key = `${args.repo}#${args.pr}`
-          return stopWatch(key) ? `stopped watching ${key}` : `${key} was not being watched`
-        },
-      }),
-    },
+        required: ["repo", "pr"],
+        additionalProperties: false,
+      },
+      execute: async (input) => {
+        const key = `${input.repo}#${input.pr}`
+        const text = stopWatch(key) ? `stopped watching ${key}` : `${key} was not being watched`
+        return { content: [{ type: "text", text }] }
+      },
+    })
+  })
+
+  await ctx.command.transform((editor) => {
+    editor.add({
+      name: "watchpr",
+      description: "Watch a GitHub PR (#number or owner/repo#number) for feedback and wake this session when it lands",
+      execute: async ({ sessionID, prompt, delivery }) => {
+        const parsed = parseWatchArg(prompt?.text, locationDir)
+        const text = parsed
+          ? await startWatch(parsed.repo, parsed.pr, sessionID)
+          : `could not parse PR from "${prompt?.text || ""}" — use /watchpr <owner/repo#number|number>`
+        await ctx.session.prompt({ sessionID, text, delivery: delivery || "steer" })
+      },
+    })
+  })
+
+  return () => {
+    for (const key of [...watches.keys()]) stopWatch(key)
   }
 }
 
-// OpenCode v2 plugin modules expect a default-export definition
-// object {id, setup}; a bare function default fails schema checks.
+export { setup }
 export default {
   id: "pr-feedback",
-  setup: PRFeedbackPlugin,
+  setup,
 }
