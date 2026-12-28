@@ -3,15 +3,52 @@
 Notify the agent immediately when new feedback lands on a GitHub PR,
 instead of the human having to ping the session manually.
 
-## Why not a webhook?
+## Why polling + (optional) webhook
 
 GitHub webhooks need a publicly reachable HTTPS endpoint, and agent
-sessions are not webhook receivers. Bridging webhook → local listener
-→ session prompt is possible (tunnel + signature verification +
-OpenCode server API) but carries a security/ops surface out of
-proportion to the benefit. Polling with `gh` every ~45s is
-effectively immediate, needs no public exposure, and uses the
-already-authenticated CLI.
+sessions are not webhook receivers. With a Cloudflare Tunnel already
+on the machine, though, the bridge is cheap and safe enough:
+webhook → tunnel → localhost receiver → flag file → watcher.
+Polling with `gh` every ~45s remains the fallback underneath, so
+the watcher works even with no tunnel at all.
+
+## Webhook setup (Cloudflare Tunnel)
+
+1. Receiver (localhost only, stdlib Python):
+
+   ```sh
+   mkdir -p ~/.config/systemd/user
+   cp deploy/pr-feedback-receiver.service ~/.config/systemd/user/
+   systemctl --user daemon-reload
+   systemctl --user enable --now pr-feedback-receiver
+   curl http://127.0.0.1:8799/healthz   # -> ok
+   ```
+
+2. Webhook secret (generated once; paste into the GitHub App form
+   yourself — never into chat):
+
+   ```sh
+   mkdir -p ~/.config/llm-agent && chmod 700 ~/.config/llm-agent
+   openssl rand -hex 32 > ~/.config/llm-agent/webhook-secret
+   chmod 600 ~/.config/llm-agent/webhook-secret
+   cat ~/.config/llm-agent/webhook-secret
+   ```
+
+3. Cloudflare dashboard (remotely-managed tunnel): add a Public
+   Hostname route, e.g. `webhook.p3rtang.me` → `http://localhost:8799`,
+   and make sure the connector is running
+   (`sudo systemctl enable --now cloudflared` on the tunnel host).
+
+4. GitHub App settings: enable the webhook with URL
+   `https://webhook.p3rtang.me/github/pr-feedback`, the secret from
+   step 2, and subscribe to: Pull request review comments, Pull
+   request reviews, Issue comments.
+
+The receiver verifies `X-Hub-Signature-256`, records PR
+review/comment events to
+`~/.local/state/llm-editor-plugins/pr-events.jsonl`, and touches
+`/tmp/opencode/pr-feedback-new`, which `watch.sh` checks every
+second — delivery wakes the agent session in ~1s.
 
 ## How it works now (shell watcher)
 

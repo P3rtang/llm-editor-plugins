@@ -4,6 +4,11 @@
 # the notification: run it as an OpenCode background shell command and
 # session completion wakes the agent, which then fetches full details.
 #
+# Checks gh endpoints every POLL seconds as a fallback, and also
+# every second for the receiver flag file (touched by receiver.py on
+# webhook delivery), so with the tunnel webhook live, feedback wakes
+# the session in ~1s instead of up to one poll interval.
+#
 # Usage:
 #   watch.sh <owner/repo> <pr-number> [poll-seconds]
 #   GH_REPO=owner/repo PR=59 POLL=45 watch.sh
@@ -16,6 +21,7 @@ set -u
 REPO="${1:-${GH_REPO:-}}"
 PR="${2:-${PR:-}}"
 INTERVAL="${3:-${POLL:-45}}"
+FLAG="${PR_FEEDBACK_FLAG:-/tmp/opencode/pr-feedback-new}"
 
 if [ -z "$REPO" ] || [ -z "$PR" ]; then
   echo "usage: watch.sh <owner/repo> <pr-number> [poll-seconds]" >&2
@@ -27,19 +33,16 @@ max_field() { # endpoint, time-field -> latest timestamp or ""
   gh api "$1" --jq "[.[].$2 // empty] | max // \"\"" 2>/dev/null || echo ""
 }
 
-base_issue=$(max_field "repos/$REPO/issues/$PR/comments" "created_at")
-base_rc=$(max_field "repos/$REPO/pulls/$PR/comments" "created_at")
-base_rev=$(max_field "repos/$REPO/pulls/$PR/reviews" "submitted_at")
-echo "watching $REPO#$PR every ${INTERVAL}s (baseline issue=${base_issue:-none} review_comments=${base_rc:-none} reviews=${base_rev:-none})"
+flag_mtime() { stat -c %Y "$FLAG" 2>/dev/null || echo 0; }
 
-while true; do
-  sleep "$INTERVAL"
+# check_new prints any feedback newer than baseline; returns 0 iff found.
+check_new() {
+  local cur_issue cur_rc cur_rev found=0
   cur_issue=$(max_field "repos/$REPO/issues/$PR/comments" "created_at")
   cur_rc=$(max_field "repos/$REPO/pulls/$PR/comments" "created_at")
   cur_rev=$(max_field "repos/$REPO/pulls/$PR/reviews" "submitted_at")
-  [ -z "$cur_issue" ] && [ -z "$cur_rc" ] && [ -z "$cur_rev" ] && continue
+  [ -z "$cur_issue" ] && [ -z "$cur_rc" ] && [ -z "$cur_rev" ] && return 1
 
-  found=0
   if [ -n "$cur_issue" ] && [[ "$cur_issue" > "${base_issue:-}" ]]; then
     echo "== NEW issue comments on $REPO#$PR (since ${base_issue:-start}) =="
     gh api "repos/$REPO/issues/$PR/comments" --jq ".[] | select(.created_at > \"${base_issue:-}\") | {user:.user.login, created_at, html_url, body:.body[0:1500]}"
@@ -55,5 +58,36 @@ while true; do
     gh api "repos/$REPO/pulls/$PR/reviews" --jq ".[] | select(.submitted_at != null and .submitted_at > \"${base_rev:-}\") | {user:.user.login, submitted_at, state, html_url, body:.body[0:1500]}"
     found=1
   fi
-  [ "$found" = "1" ] && exit 0
+  [ "$found" = "1" ]
+}
+
+base_issue=$(max_field "repos/$REPO/issues/$PR/comments" "created_at")
+base_rc=$(max_field "repos/$REPO/pulls/$PR/comments" "created_at")
+base_rev=$(max_field "repos/$REPO/pulls/$PR/reviews" "submitted_at")
+echo "watching $REPO#$PR every ${INTERVAL}s + webhook flag $FLAG (baseline issue=${base_issue:-none} review_comments=${base_rc:-none} reviews=${base_rev:-none})"
+
+consumed_flag=$(flag_mtime)
+elapsed=$INTERVAL
+while true; do
+  sleep 1
+  elapsed=$((elapsed + 1))
+
+  due=0
+  cur_flag=$(flag_mtime)
+  if [ "$cur_flag" != "$consumed_flag" ]; then
+    # Webhook delivery: check now instead of waiting out the interval.
+    # Consume unconditionally — the gh check is authoritative; a flag
+    # for another repo/PR simply finds nothing and polling resumes.
+    consumed_flag="$cur_flag"
+    due=1
+  elif [ "$elapsed" -ge "$INTERVAL" ]; then
+    due=1
+  fi
+
+  if [ "$due" = "1" ]; then
+    if check_new; then
+      exit 0
+    fi
+    elapsed=0
+  fi
 done

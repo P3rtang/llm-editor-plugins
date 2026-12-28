@@ -1,0 +1,14 @@
+[Unit]
+Description=GitHub PR-feedback webhook receiver (llm-editor-plugins)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/projects/llm-editor-plugins/plugins/opencode-pr-feedback/receiver.py
+Restart=on-failure
+RestartSec=5
+# Receiver binds 127.0.0.1 only; the Cloudflare Tunnel is the public edge.
+
+[Install]
+WantedBy=default.target
