@@ -16,6 +16,12 @@ More plugins will land here as they are extracted or written —
 each gets a directory under `plugins/` with its own README,
 entry point, and install notes.
 
+## Tools
+
+| Tool | What it does |
+|---|---|
+| [github-app-token](tools/github-app-token/) | Mint GitHub App installation tokens so agent comments/pushes are authored by the app bot, not the repo owner |
+
 ## Conventions
 
 - One directory per plugin under `plugins/<name>/`.
