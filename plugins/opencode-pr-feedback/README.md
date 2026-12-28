@@ -35,12 +35,12 @@ the watcher works even with no tunnel at all.
    ```
 
 3. Cloudflare dashboard (remotely-managed tunnel): add a Public
-   Hostname route, e.g. `webhook.p3rtang.me` → `http://localhost:8799`,
+   Hostname route, e.g. `gh-webhook.p3rtang.me` → `http://localhost:8799`,
    and make sure the connector is running
    (`sudo systemctl enable --now cloudflared` on the tunnel host).
 
 4. GitHub App settings: enable the webhook with URL
-   `https://webhook.p3rtang.me/github/pr-feedback`, the secret from
+   `https://gh-webhook.p3rtang.me/github/pr-feedback`, the secret from
    step 2, and subscribe to: Pull request review comments, Pull
    request reviews, Issue comments.
 
