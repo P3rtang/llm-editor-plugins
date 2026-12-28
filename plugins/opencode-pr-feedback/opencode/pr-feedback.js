@@ -225,7 +225,7 @@ async function setup(ctx) {
       `New GitHub PR feedback on ${repo}#${pr}:`,
       ...found,
       ``,
-      `Fetch the full review thread and address each item. Reply as p3rtang-agent[bot]: mint a token (source ~/.config/llm-agent/app.env, then ~/projects/llm-editor-plugins/tools/github-app-token/mint-token.sh) and use GH_TOKEN for gh replies — never bare personal gh. See ~/.config/opencode/AGENTS.md.`,
+      `Fetch the full review thread and address each item. Reply as p3rtang-agent[bot] via the GitHub MCP tools (they authenticate as the app; never bare personal gh). If using raw gh, mint GH_TOKEN via ~/.config/llm-agent/app.env + tools/github-app-token/mint-token.sh. See ~/.config/opencode/AGENTS.md.`,
     ].join("\n")
     await ctx.session.prompt({ sessionID: watch.sessionID, text, delivery: "steer" })
     await log(`notified session ${watch.sessionID} about ${repo}#${pr}`)
