@@ -92,3 +92,12 @@ Rules:
   per check internally.
 - `/user` answering 403 for installation tokens is expected — they
   authenticate as the app installation, not a user.
+- **Preferred structural path:** the GitHub MCP server
+  (`ghcr.io/github/github-mcp-server`) supports native GitHub App
+  auth (`--app-id`, `--app-installation-id`,
+  `--app-private-key-path`) with automatic token refresh. When it
+  is configured that way (see the `github` entry in
+  `~/.config/opencode/opencode.jsonc`), its tools authenticate as
+  the bot with no per-call minting and no reliance on the model
+  remembering this section — use those tools for GitHub actions.
+  Raw `gh` with a minted `GH_TOKEN` remains the fallback/manual path.
