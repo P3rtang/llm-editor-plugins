@@ -108,6 +108,22 @@ def ai_review_recent(repo: str, pr_number: int) -> bool:
     return False
 
 
+def log_ai_review_attempt(outcome: str, repo: str = "", pr_number: int = 0) -> None:
+    """Append every /ai-review attempt (outcome only, never secrets)
+    so a silent browser-side failure is distinguishable from a
+    rejected request (e.g. stale secret after rotation)."""
+    attempts_log = AI_REVIEW_LOG.with_name("ai-review-attempts.jsonl")
+    attempts_log.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "received_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "outcome": outcome,
+        "repo": repo,
+        "pr": pr_number,
+    }
+    with attempts_log.open("a") as fh:
+        fh.write(json.dumps(record) + "\n")
+
+
 def spawn_ai_review_worker(repo: str, pr_number: int) -> bool:
     """Spawn the configured worker detached; False when unconfigured/dead."""
     if not AI_REVIEW_WORKER or not Path(AI_REVIEW_WORKER).exists():
@@ -200,11 +216,13 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_ai_review(self, length: int) -> None:
         secret = load_ai_review_secret()
         if not secret:
+            log_ai_review_attempt("not_configured")
             self._reply_json(503, {"status": "not_configured"})
             return
 
         given = self.headers.get("X-AI-Review-Secret", "")
         if not hmac.compare_digest(given, secret):
+            log_ai_review_attempt("bad_secret")
             self._reply_json(401, {"status": "bad_secret"})
             return
 
@@ -221,10 +239,12 @@ class Handler(BaseHTTPRequestHandler):
             pr_number = 0
 
         if repo not in AI_REVIEW_REPOS or pr_number <= 0:
+            log_ai_review_attempt("invalid_request", repo, pr_number)
             self._reply_json(400, {"status": "invalid_request"})
             return
 
         if ai_review_recent(repo, pr_number):
+            log_ai_review_attempt("duplicate", repo, pr_number)
             self._reply_json(200, {"status": "duplicate"})
             return
 
@@ -241,6 +261,7 @@ class Handler(BaseHTTPRequestHandler):
             fh.write(json.dumps(record) + "\n")
 
         spawned = spawn_ai_review_worker(repo, pr_number)
+        log_ai_review_attempt("recorded", repo, pr_number)
         self._reply_json(200, {"status": "recorded", "spawned": spawned})
 
     def do_POST(self) -> None:

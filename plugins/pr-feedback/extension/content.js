@@ -31,7 +31,12 @@
     el.textContent = text;
   };
 
-  const clearStatusSoon = () => setTimeout(() => document.getElementById(STATUS_ID)?.remove(), 6000);
+  // Persistent until the next click: a transient toast is too easy
+  // to miss (prototype debugging). Clicking the toast dismisses it.
+  const clearStatusSoon = () => {
+    const el = document.getElementById(STATUS_ID);
+    if (el) el.onclick = () => el.remove();
+  };
 
   const requestReview = async (button) => {
     const target = repoAndPr();
