@@ -5,6 +5,11 @@
   "description": "Request a local headless OpenCode review session for the current GitHub PR.",
   "permissions": ["storage"],
   "host_permissions": ["https://github.com/*"],
+  "optional_host_permissions": ["https://*/*"],
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["background.js"]
+  },
   "action": {
     "default_popup": "popup.html",
     "default_title": "AI PR Review — configure endpoint & secret"

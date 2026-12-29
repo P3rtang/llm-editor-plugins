@@ -37,42 +37,36 @@
     const target = repoAndPr();
     if (!target) return;
 
-    const { aiReviewEndpoint, aiReviewSecret } = await chrome.storage.local.get({
-      aiReviewEndpoint: "",
-      aiReviewSecret: "",
-    });
-
-    if (!aiReviewEndpoint || !aiReviewSecret) {
-      setStatus("AI review: configure endpoint + secret via the extension popup first.");
-      clearStatusSoon();
-      return;
-    }
-
     button.disabled = true;
     const original = button.textContent;
     button.textContent = "AI review requested…";
 
     try {
-      const resp = await fetch(aiReviewEndpoint.replace(/\/$/, "") + "/ai-review", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-AI-Review-Secret": aiReviewSecret,
-        },
-        body: JSON.stringify(target),
+      // Via the background script: page-context fetches are subject
+      // to github.com's CSP connect-src, which blocks the tunnel
+      // origin. The endpoint + secret never enter page context.
+      const result = await chrome.runtime.sendMessage({
+        type: "ai-review-request",
+        repo: target.repo,
+        pr: target.pr,
       });
-      const body = await resp.json().catch(() => ({}));
 
-      if (resp.ok && body.status === "duplicate") {
+      if (!result) {
+        setStatus("AI review: no response from extension background.");
+      } else if (!result.ok && result.error === "not_configured") {
+        setStatus("AI review: configure endpoint + secret via the extension popup first.");
+      } else if (!result.ok && result.error === "network") {
+        setStatus(`AI review request failed: ${result.message}`);
+      } else if (result.body?.status === "duplicate") {
         setStatus(`AI review already requested for ${target.repo}#${target.pr}.`);
-      } else if (resp.ok) {
+      } else if (result.ok) {
         setStatus(
-          body.spawned
+          result.body.spawned
             ? `AI review queued for ${target.repo}#${target.pr}.`
             : `AI review recorded (worker not configured) for ${target.repo}#${target.pr}.`,
         );
       } else {
-        setStatus(`AI review failed (HTTP ${resp.status}): ${body.status || "unknown"}`);
+        setStatus(`AI review failed (HTTP ${result.status}): ${result.body?.status || "unknown"}`);
       }
     } catch (err) {
       setStatus(`AI review request failed: ${err.message}`);

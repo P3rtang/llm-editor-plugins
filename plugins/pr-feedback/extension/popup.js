@@ -12,9 +12,24 @@ chrome.storage.local.get({ aiReviewEndpoint: "", aiReviewSecret: "" }).then(({ a
 });
 
 document.getElementById("save").addEventListener("click", async () => {
+  const endpoint = endpointInput.value.trim();
+  const secret = secretInput.value.trim();
+
+  // Grant fetch access to the endpoint origin (background fetches
+  // need host permission for non-github.com origins).
+  let granted = true;
+  try {
+    const origin = new URL(endpoint).origin + "/*";
+    granted = await chrome.permissions.request({ origins: [origin] });
+  } catch (_) {
+    granted = false;
+  }
+
   await chrome.storage.local.set({
-    aiReviewEndpoint: endpointInput.value.trim(),
-    aiReviewSecret: secretInput.value.trim(),
+    aiReviewEndpoint: endpoint,
+    aiReviewSecret: secret,
   });
-  stateEl.textContent = "Saved.";
+  stateEl.textContent = granted
+    ? "Saved (host permission granted)."
+    : "Saved, but host permission was NOT granted — background fetch will fail.";
 });

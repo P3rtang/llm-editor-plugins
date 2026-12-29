@@ -8,7 +8,11 @@ placement with a floating-button fallback.
 ## Flow
 
 ```
-PR page button -> POST <tunnel>/ai-review {repo, pr}
+PR page button -> content script messages background.js
+               -> background POST <tunnel>/ai-review {repo, pr}
+                  (background context: page CSP does not apply;
+                  content-script fetches are blocked by github.com's
+                  connect-src — learned the hard way)
                -> receiver.py validates X-AI-Review-Secret,
                   repo allowlist, 10-min per-PR dedupe
                -> records job (ai-review-jobs.jsonl)
@@ -58,7 +62,10 @@ APPROVE, which is a backend decision, not an extension one).
 
 4. Click the extension icon and save: endpoint = your tunnel URL
    (e.g. `https://gh-webhook.p3rtang.me`), secret = the file from
-   step 1.
+   step 1. Saving also requests host permission for the endpoint
+   origin (needed for the background fetch); approve it. If the
+   printed secret ever leaks (chat logs, screenshots), regenerate
+   step 1, restart the receiver, and paste the new value here.
 
 5. Open any `P3rtang/org-mcp` PR → click **Request AI review**
    (Reviewers sidebar, or floating bottom-right if the sidebar
