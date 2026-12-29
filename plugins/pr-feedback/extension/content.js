@@ -133,9 +133,10 @@
       statusEl.textContent = `Last attempt failed ${formatTime(worker.received_at)}`;
       buttonText("Re-request", false);
     } else if (job) {
-      statusEl.textContent = job.spawned
-        ? `Requested ${formatTime(job.received_at)}`
-        : `Recorded ${formatTime(job.received_at)} (worker not configured)`;
+      statusEl.textContent =
+        job.spawned === false
+          ? `Recorded ${formatTime(job.received_at)} (worker not configured)`
+          : `Requested ${formatTime(job.received_at)}`;
       buttonText("Re-request", false);
     } else if (attempt?.outcome === "duplicate") {
       statusEl.textContent = "Already requested recently";
