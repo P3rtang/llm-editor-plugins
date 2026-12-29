@@ -25,6 +25,19 @@ PORT = 18799
 BASE = f"http://127.0.0.1:{PORT}"
 
 
+def get_status(repo: str, pr: int, secret: str | None = None) -> tuple[int, dict]:
+    req = urllib.request.Request(
+        BASE + f"/ai-review-status?repo={repo}&pr={pr}",
+        headers={"X-AI-Review-Secret": secret} if secret else {},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.status, json.loads(resp.read())
+    except urllib.error.HTTPError as err:
+        return err.code, json.loads(err.read())
+
+
 def post(path: str, payload: dict, secret: str | None = None) -> tuple[int, dict]:
     req = urllib.request.Request(
         BASE + path,
@@ -59,6 +72,7 @@ def main() -> int:
             "AI_REVIEW_SECRET_FILE": str(secret_file),
             "AI_REVIEW_LOG": str(log_file),
             "AI_REVIEW_WORKER": str(worker),
+            "AI_REVIEW_STATUS_LOG": str(tmp / "status.jsonl"),
             "AI_REVIEW_REPOS": "P3rtang/org-mcp",
             "PR_FEEDBACK_FLAG": str(tmp / "flag"),
             "PR_FEEDBACK_LOG": str(tmp / "events.jsonl"),
@@ -109,6 +123,32 @@ def main() -> int:
             jobs = [json.loads(line) for line in log_file.read_text().splitlines()] if log_file.exists() else []
             ok = [j["pr"] for j in jobs] == [61, 62]
             print(f"{'PASS' if ok else 'FAIL'} job log rows: {[j.get('pr') for j in jobs]}")
+            failures += 0 if ok else 1
+
+            ok = len(jobs) == 2 and all(j.get("spawned") is True for j in jobs)
+            print(f"{'PASS' if ok else 'FAIL'} jobs record spawned=True: {[j.get('spawned') for j in jobs]}")
+            failures += 0 if ok else 1
+
+            code, body = get_status("P3rtang/org-mcp", 61)
+            ok = code == 401 and body.get("status") == "bad_secret"
+            print(f"{'PASS' if ok else 'FAIL'} status without secret -> 401: HTTP {code} {body}")
+            failures += 0 if ok else 1
+
+            code, body = get_status("P3rtang/org-mcp", 61, "test-secret")
+            attempt = body.get("last_attempt") or {}
+            job = body.get("last_job") or {}
+            ok = (
+                code == 200
+                and attempt.get("outcome") == "duplicate"
+                and job.get("pr") == 61
+                and job.get("spawned") is True
+            )
+            print(f"{'PASS' if ok else 'FAIL'} status after jobs: HTTP {code} attempt={attempt} job_pr={job.get('pr')}")
+            failures += 0 if ok else 1
+
+            code, body = get_status("P3rtang/org-mcp", 999, "test-secret")
+            ok = code == 200 and body.get("last_job") is None and body.get("last_attempt") is None
+            print(f"{'PASS' if ok else 'FAIL'} status for untouched PR is empty: HTTP {code} {body}")
             failures += 0 if ok else 1
 
             return 1 if failures else 0

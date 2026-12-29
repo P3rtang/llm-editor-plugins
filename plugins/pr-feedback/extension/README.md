@@ -1,9 +1,16 @@
 # AI PR Review — browser extension prototype
 
-One button on GitHub PR pages that asks the local machine to run a
-headless OpenCode review session for that PR. Prototype-grade:
-Chrome MV3 + Firefox compatible manifest, best-effort sidebar
-placement with a floating-button fallback.
+A reviewer-style row on GitHub PR pages (**AI review (local
+OpenCode)**, next to the real Reviewers list) that asks the local
+machine to run a headless OpenCode review session for that PR.
+Prototype-grade: Chrome MV3 + Firefox compatible manifest,
+best-effort sidebar placement with a floating-row fallback. The
+row is extension-drawn only — GitHub Apps cannot be native
+requested reviewers (Copilot's pending entry is a first-party
+exception) — but its status is real: it polls the receiver's
+`/ai-review-status` (last attempt/job/worker lifecycle) every 15s
+and shows Not requested / Reviewing… / Finished / failed, with a
+Request/Re-request button.
 
 ## Flow
 
@@ -67,9 +74,11 @@ APPROVE, which is a backend decision, not an extension one).
    printed secret ever leaks (chat logs, screenshots), regenerate
    step 1, restart the receiver, and paste the new value here.
 
-5. Open any `P3rtang/org-mcp` PR → click **Request AI review**
-   (Reviewers sidebar, or floating bottom-right if the sidebar
-   markup moved) → status toast confirms queued/duplicate/error.
+5. Open any `P3rtang/org-mcp` PR → the **AI review (local
+   OpenCode)** row sits under Reviewers (or floating bottom-right
+   if the sidebar markup moved) → click **Request** → row status
+   tracks queued/reviewing/finished; a toast confirms the click
+   outcome (queued/duplicate/error) and stays until dismissed.
 
 ## Limits (prototype)
 

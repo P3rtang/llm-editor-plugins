@@ -7,7 +7,7 @@
 // host_permissions instead of page CSP. The content script only
 // sends repo/pr; endpoint + secret never enter page context.
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (!msg || msg.type !== "ai-review-request") return false;
+  if (!msg || (msg.type !== "ai-review-request" && msg.type !== "ai-review-status")) return false;
 
   (async () => {
     const { aiReviewEndpoint, aiReviewSecret } = await chrome.storage.local.get({
@@ -20,15 +20,22 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       return;
     }
 
+    const isStatus = msg.type === "ai-review-status";
+    const url =
+      aiReviewEndpoint.replace(/\/$/, "") +
+      (isStatus
+        ? `/ai-review-status?repo=${encodeURIComponent(msg.repo)}&pr=${encodeURIComponent(msg.pr)}`
+        : "/ai-review");
+
     let resp;
     try {
-      resp = await fetch(aiReviewEndpoint.replace(/\/$/, "") + "/ai-review", {
-        method: "POST",
+      resp = await fetch(url, {
+        method: isStatus ? "GET" : "POST",
         headers: {
-          "Content-Type": "application/json",
+          ...(isStatus ? {} : { "Content-Type": "application/json" }),
           "X-AI-Review-Secret": aiReviewSecret,
         },
-        body: JSON.stringify({ repo: msg.repo, pr: msg.pr }),
+        ...(isStatus ? {} : { body: JSON.stringify({ repo: msg.repo, pr: msg.pr }) }),
       });
     } catch (err) {
       sendResponse({ ok: false, error: "network", message: err.message });

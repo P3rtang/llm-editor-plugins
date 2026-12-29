@@ -11,6 +11,8 @@
 // Reviewers sidebar section first, fall back to a floating button.
 (() => {
   const BUTTON_ID = "ai-review-prototype-button";
+  const ROW_ID = "ai-review-prototype-row";
+  const ROW_STATUS_ID = "ai-review-prototype-row-status";
   const STATUS_ID = "ai-review-prototype-status";
 
   const repoAndPr = () => {
@@ -82,15 +84,106 @@
     }
   };
 
-  const makeButton = () => {
+  // Reviewer-style row (extension-drawn only — GitHub Apps cannot
+  // be native requested reviewers, so this mimics the Copilot row
+  // visually next to the real Reviewers list). Status comes from
+  // the receiver's /ai-review-status via the background script.
+  const formatTime = (iso) => {
+    const d = new Date(iso);
+    return Number.isNaN(d) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  };
+
+  const refreshRowStatus = async () => {
+    const target = repoAndPr();
+    const statusEl = document.getElementById(ROW_STATUS_ID);
+    const button = document.getElementById(BUTTON_ID);
+    if (!target || !statusEl) return;
+
+    let result;
+    try {
+      result = await chrome.runtime.sendMessage({
+        type: "ai-review-status",
+        repo: target.repo,
+        pr: target.pr,
+      });
+    } catch (_) {
+      return; // background unavailable (mid-reload); next poll retries
+    }
+
+    if (!result?.ok) {
+      if (result?.error === "not_configured") statusEl.textContent = "Not configured";
+      return;
+    }
+
+    const { last_attempt: attempt, last_job: job, last_worker_event: worker } = result.body;
+    const buttonText = (text, disabled) => {
+      if (button) {
+        button.textContent = text;
+        button.disabled = disabled;
+      }
+    };
+
+    if (worker?.event === "ai_review_worker_running") {
+      statusEl.textContent = `Reviewing… (requested ${formatTime(worker.received_at)})`;
+      buttonText("Reviewing…", true);
+    } else if (worker?.event === "ai_review_worker_done") {
+      statusEl.textContent = `Finished ${formatTime(worker.received_at)}`;
+      buttonText("Re-request", false);
+    } else if (worker?.event === "ai_review_worker_error") {
+      statusEl.textContent = `Last attempt failed ${formatTime(worker.received_at)}`;
+      buttonText("Re-request", false);
+    } else if (job) {
+      statusEl.textContent = job.spawned
+        ? `Requested ${formatTime(job.received_at)}`
+        : `Recorded ${formatTime(job.received_at)} (worker not configured)`;
+      buttonText("Re-request", false);
+    } else if (attempt?.outcome === "duplicate") {
+      statusEl.textContent = "Already requested recently";
+      buttonText("Re-request", false);
+    } else {
+      statusEl.textContent = "Not requested";
+      buttonText("Request", false);
+    }
+  };
+
+  const makeRow = () => {
+    const row = document.createElement("div");
+    row.id = ROW_ID;
+    row.style.cssText = "display:flex;align-items:center;gap:8px;padding:6px 0";
+
+    const avatar = document.createElement("span");
+    avatar.textContent = "AI";
+    avatar.style.cssText =
+      "display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;" +
+      "border-radius:50%;background:#1f883d;color:#fff;font-size:10px;font-weight:700;flex:none";
+
+    const text = document.createElement("span");
+    text.style.cssText = "display:flex;flex-direction:column;line-height:1.25;min-width:0";
+
+    const name = document.createElement("span");
+    name.textContent = "AI review (local OpenCode)";
+    name.style.cssText = "font-weight:600;font-size:12px";
+
+    const status = document.createElement("span");
+    status.id = ROW_STATUS_ID;
+    status.textContent = "Not requested";
+    status.style.cssText = "font-size:11px;color:#57606a";
+
+    text.append(name, status);
+
     const button = document.createElement("button");
     button.id = BUTTON_ID;
     button.type = "button";
     button.className = "btn btn-sm";
-    button.textContent = "Request AI review";
-    button.style.marginTop = "8px";
-    button.addEventListener("click", () => requestReview(button));
-    return button;
+    button.textContent = "Request";
+    button.style.marginLeft = "auto";
+    button.addEventListener("click", async () => {
+      await requestReview(button);
+      refreshRowStatus();
+    });
+
+    row.append(avatar, text, button);
+    return row;
   };
 
   const sidebarReviewersSection = () => {
@@ -100,28 +193,32 @@
   };
 
   const inject = () => {
-    if (!repoAndPr() || document.getElementById(BUTTON_ID)) return;
+    if (!repoAndPr() || document.getElementById(ROW_ID)) return;
 
     const section = sidebarReviewersSection();
-    const button = makeButton();
+    const row = makeRow();
 
     if (section) {
-      section.appendChild(button);
+      section.appendChild(row);
     } else {
-      button.style.cssText =
-        "position:fixed;right:16px;bottom:16px;z-index:9999;background:#1f883d;color:#fff;" +
-        "border:0;padding:8px 12px;border-radius:6px;cursor:pointer";
-      document.body.appendChild(button);
+      row.style.cssText +=
+        ";position:fixed;right:16px;bottom:16px;z-index:9999;background:#ffffff;" +
+        "border:1px solid #d0d7de;border-radius:6px;padding:8px 12px;min-width:240px";
+      document.body.appendChild(row);
     }
+
+    refreshRowStatus();
   };
 
   inject();
   // GitHub is a SPA: re-inject on navigation and when the sidebar
-  // hydrates after document_idle. Cheap polling stops once placed.
+  // hydrates after document_idle. Cheap polling stops once placed;
+  // status then refreshes every 15s while the row is on the page.
   const timer = setInterval(() => {
     inject();
-    if (document.getElementById(BUTTON_ID)) clearInterval(timer);
+    if (document.getElementById(ROW_ID)) clearInterval(timer);
   }, 500);
   setTimeout(() => clearInterval(timer), 15000);
+  setInterval(refreshRowStatus, 15000);
   addEventListener("popstate", inject);
 })();

@@ -80,6 +80,12 @@ AI_REVIEW_LOG = Path(
 )
 AI_REVIEW_WORKER = os.environ.get("AI_REVIEW_WORKER", "")
 AI_REVIEW_DEDUPE_SECONDS = int(os.environ.get("AI_REVIEW_DEDUPE_SECONDS", "600"))
+AI_REVIEW_STATUS_LOG = Path(
+    os.environ.get(
+        "AI_REVIEW_STATUS_LOG",
+        str(Path.home() / ".local/state/llm-editor-plugins/ai-review-status.jsonl"),
+    )
+)
 
 
 def load_ai_review_secret() -> str:
@@ -122,6 +128,40 @@ def log_ai_review_attempt(outcome: str, repo: str = "", pr_number: int = 0) -> N
     }
     with attempts_log.open("a") as fh:
         fh.write(json.dumps(record) + "\n")
+
+
+def ai_review_status(repo: str, pr_number: int) -> dict:
+    """Latest attempt, job, and worker lifecycle event for one PR.
+
+    Powers the extension's reviewer-row status (not requested /
+    reviewing / finished / failed). Worker lifecycle lines are
+    appended by ai-review-worker.sh itself (running at spawn,
+    done/error with the opencode exit code at exit); attempts and
+    jobs come from this receiver's own logs.
+    """
+
+    def latest(path: Path) -> dict | None:
+        if not path.exists():
+            return None
+        found = None
+        for line in path.read_text().splitlines():
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if record.get("repo") == repo and record.get("pr") == pr_number:
+                found = record
+        return found
+
+    attempts_log = AI_REVIEW_LOG.with_name("ai-review-attempts.jsonl")
+
+    return {
+        "repo": repo,
+        "pr": pr_number,
+        "last_attempt": latest(attempts_log),
+        "last_job": latest(AI_REVIEW_LOG),
+        "last_worker_event": latest(AI_REVIEW_STATUS_LOG),
+    }
 
 
 def spawn_ai_review_worker(repo: str, pr_number: int) -> bool:
@@ -210,8 +250,35 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/healthz":
             self._reply(200, b"ok\n")
-        else:
-            self._reply(404)
+            return
+
+        path, _, query = self.path.partition("?")
+        if path == "/ai-review-status":
+            secret = load_ai_review_secret()
+            if not secret:
+                self._reply_json(503, {"status": "not_configured"})
+                return
+            if not hmac.compare_digest(self.headers.get("X-AI-Review-Secret", ""), secret):
+                self._reply_json(401, {"status": "bad_secret"})
+                return
+
+            from urllib.parse import parse_qs
+
+            params = parse_qs(query)
+            repo = (params.get("repo") or [""])[0]
+            try:
+                pr_number = int((params.get("pr") or ["0"])[0])
+            except ValueError:
+                pr_number = 0
+
+            if repo not in AI_REVIEW_REPOS or pr_number <= 0:
+                self._reply_json(400, {"status": "invalid_request"})
+                return
+
+            self._reply_json(200, ai_review_status(repo, pr_number))
+            return
+
+        self._reply(404)
 
     def _handle_ai_review(self, length: int) -> None:
         secret = load_ai_review_secret()
@@ -248,19 +315,21 @@ class Handler(BaseHTTPRequestHandler):
             self._reply_json(200, {"status": "duplicate"})
             return
 
+        spawned = spawn_ai_review_worker(repo, pr_number)
+
         record = {
             "received_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "received_at_epoch": int(time.time()),
             "event": "ai_review_request",
             "repo": repo,
             "pr": pr_number,
+            "spawned": spawned,
         }
 
         AI_REVIEW_LOG.parent.mkdir(parents=True, exist_ok=True)
         with AI_REVIEW_LOG.open("a") as fh:
             fh.write(json.dumps(record) + "\n")
 
-        spawned = spawn_ai_review_worker(repo, pr_number)
         log_ai_review_attempt("recorded", repo, pr_number)
         self._reply_json(200, {"status": "recorded", "spawned": spawned})
 

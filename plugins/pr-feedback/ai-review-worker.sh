@@ -36,4 +36,22 @@ if [[ -z "$OPENCODE" ]]; then
   OPENCODE="$HOME/.opencode/bin/opencode"
 fi
 
-exec "$OPENCODE" run --standalone --title "AI review $repo#$pr" "$prompt"
+# Lifecycle lines for the extension's reviewer-row status endpoint
+# (receiver.py /ai-review-status): running at start, done/error with
+# the opencode exit code at exit.
+STATUS_LOG="${AI_REVIEW_STATUS_LOG:-$HOME/.local/state/llm-editor-plugins/ai-review-status.jsonl}"
+mkdir -p "$(dirname "$STATUS_LOG")"
+printf '{"event":"ai_review_worker_running","repo":"%s","pr":%s,"received_at":"%s"}\n' \
+  "$repo" "$pr" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$STATUS_LOG"
+
+"$OPENCODE" run --standalone --title "AI review $repo#$pr" "$prompt"
+code=$?
+
+event="ai_review_worker_done"
+if [[ $code -ne 0 ]]; then
+  event="ai_review_worker_error"
+fi
+printf '{"event":"%s","repo":"%s","pr":%s,"exit_code":%s,"received_at":"%s"}\n' \
+  "$event" "$repo" "$pr" "$code" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$STATUS_LOG"
+
+exit "$code"
