@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "AI PR Review (prototype)",
+  "version": "0.1.0",
+  "description": "Request a local headless OpenCode review session for the current GitHub PR.",
+  "permissions": ["storage"],
+  "host_permissions": ["https://github.com/*"],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "AI PR Review — configure endpoint & secret"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://github.com/*/*/pull/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "ai-pr-review@p3rtang.local"
+    }
+  }
+}

@@ -19,6 +19,9 @@ Stdlib only. Configuration by env:
 
 Routes:
   POST /github/pr-feedback   GitHub webhook deliveries
+  POST /ai-review            browser-extension review requests
+                             (X-AI-Review-Secret header; records a job
+                             and optionally spawns AI_REVIEW_WORKER)
   GET  /healthz              "ok" liveness probe
 Everything else: 404. Bad signature: 401.
 """
@@ -27,6 +30,7 @@ import hashlib
 import hmac
 import json
 import os
+import subprocess
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -52,6 +56,75 @@ INTERESTING = {
     "pull_request_review",
     "issue_comment",
 }
+
+# AI-review requests (browser extension prototype): a shared-secret
+# POST records a job and, when AI_REVIEW_WORKER points at a worker
+# script, spawns it detached with (repo, pr). Record-only by default
+# so deploying the route can never surprise-spawn model sessions.
+AI_REVIEW_SECRET_FILE = Path(
+    os.environ.get(
+        "AI_REVIEW_SECRET_FILE",
+        str(Path.home() / ".config/llm-agent/ai-review-secret"),
+    )
+)
+AI_REVIEW_REPOS = {
+    r.strip()
+    for r in os.environ.get("AI_REVIEW_REPOS", "P3rtang/org-mcp").split(",")
+    if r.strip()
+}
+AI_REVIEW_LOG = Path(
+    os.environ.get(
+        "AI_REVIEW_LOG",
+        str(Path.home() / ".local/state/llm-editor-plugins/ai-review-jobs.jsonl"),
+    )
+)
+AI_REVIEW_WORKER = os.environ.get("AI_REVIEW_WORKER", "")
+AI_REVIEW_DEDUPE_SECONDS = int(os.environ.get("AI_REVIEW_DEDUPE_SECONDS", "600"))
+
+
+def load_ai_review_secret() -> str:
+    try:
+        return AI_REVIEW_SECRET_FILE.read_text().strip()
+    except OSError:
+        return ""
+
+
+def ai_review_recent(repo: str, pr_number: int) -> bool:
+    """True when a job for this PR was recorded inside the dedupe window."""
+    if not AI_REVIEW_LOG.exists():
+        return False
+    cutoff = time.time() - AI_REVIEW_DEDUPE_SECONDS
+    for line in AI_REVIEW_LOG.read_text().splitlines()[-50:]:
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if (
+            record.get("repo") == repo
+            and record.get("pr") == pr_number
+            and record.get("received_at_epoch", 0) >= cutoff
+        ):
+            return True
+    return False
+
+
+def spawn_ai_review_worker(repo: str, pr_number: int) -> bool:
+    """Spawn the configured worker detached; False when unconfigured/dead."""
+    if not AI_REVIEW_WORKER or not Path(AI_REVIEW_WORKER).exists():
+        return False
+    log_path = AI_REVIEW_LOG.with_name("ai-review-worker.log")
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with log_path.open("ab") as log:
+            subprocess.Popen(
+                [AI_REVIEW_WORKER, repo, str(pr_number)],
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        return True
+    except OSError:
+        return False
 
 
 def load_secret() -> bytes:
@@ -110,18 +183,77 @@ class Handler(BaseHTTPRequestHandler):
         if body:
             self.wfile.write(body)
 
+    def _reply_json(self, code: int, payload: dict) -> None:
+        body = json.dumps(payload).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self) -> None:
         if self.path == "/healthz":
             self._reply(200, b"ok\n")
         else:
             self._reply(404)
 
+    def _handle_ai_review(self, length: int) -> None:
+        secret = load_ai_review_secret()
+        if not secret:
+            self._reply_json(503, {"status": "not_configured"})
+            return
+
+        given = self.headers.get("X-AI-Review-Secret", "")
+        if not hmac.compare_digest(given, secret):
+            self._reply_json(401, {"status": "bad_secret"})
+            return
+
+        try:
+            payload = json.loads(self.rfile.read(length) if length else b"{}")
+        except json.JSONDecodeError:
+            self._reply_json(400, {"status": "bad_json"})
+            return
+
+        repo = str(payload.get("repo") or "")
+        try:
+            pr_number = int(payload.get("pr"))
+        except (TypeError, ValueError):
+            pr_number = 0
+
+        if repo not in AI_REVIEW_REPOS or pr_number <= 0:
+            self._reply_json(400, {"status": "invalid_request"})
+            return
+
+        if ai_review_recent(repo, pr_number):
+            self._reply_json(200, {"status": "duplicate"})
+            return
+
+        record = {
+            "received_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "received_at_epoch": int(time.time()),
+            "event": "ai_review_request",
+            "repo": repo,
+            "pr": pr_number,
+        }
+
+        AI_REVIEW_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with AI_REVIEW_LOG.open("a") as fh:
+            fh.write(json.dumps(record) + "\n")
+
+        spawned = spawn_ai_review_worker(repo, pr_number)
+        self._reply_json(200, {"status": "recorded", "spawned": spawned})
+
     def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+
+        if self.path.split("?")[0] == "/ai-review":
+            self._handle_ai_review(length)
+            return
+
         if self.path.split("?")[0] != "/github/pr-feedback":
             self._reply(404)
             return
 
-        length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else b""
 
         secret = load_secret()

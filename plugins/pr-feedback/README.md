@@ -174,6 +174,17 @@ Requires `gh` authenticated (or `PR_FEEDBACK_MINT` pointing at
 is handled by the JS adapters/daemon; `watch.sh` keeps polling a
 closed PR until killed (it predates the adapters).
 
+## AI review prototype (browser extension button)
+
+`extension/` adds an injectable **Request AI review** button on PR
+pages (Chrome MV3 / Firefox). A click POSTs to the receiver's
+`/ai-review` route (`X-AI-Review-Secret`, repo allowlist, per-PR
+dedupe window); the receiver records the job and, when
+`AI_REVIEW_WORKER` is set, spawns `ai-review-worker.sh`, which runs
+one headless OpenCode session that posts a single COMMENT review.
+Record-only by default — deploying the route never surprise-spawns
+model sessions. Setup, wiring, and limits: `extension/README.md`.
+
 ## Tests
 
 Fake-host harnesses (no live GitHub, no model calls):

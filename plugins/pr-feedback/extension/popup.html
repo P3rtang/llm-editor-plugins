@@ -1,0 +1,22 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      body { font: 13px system-ui; padding: 12px; width: 300px; }
+      label { display: block; margin: 8px 0 4px; font-weight: 600; }
+      input { width: 100%; box-sizing: border-box; padding: 6px; }
+      button { margin-top: 12px; padding: 6px 12px; }
+      #state { margin-top: 8px; color: #57606a; }
+    </style>
+  </head>
+  <body>
+    <label for="endpoint">Receiver endpoint (tunnel URL, no path)</label>
+    <input id="endpoint" placeholder="https://gh-webhook.example.com" />
+    <label for="secret">AI review secret</label>
+    <input id="secret" type="password" placeholder="from ~/.config/llm-agent/ai-review-secret" />
+    <button id="save">Save</button>
+    <div id="state"></div>
+    <script src="popup.js"></script>
+  </body>
+</html>
