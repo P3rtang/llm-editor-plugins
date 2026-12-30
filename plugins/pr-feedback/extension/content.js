@@ -44,9 +44,49 @@
   // span; setting textContent on the button would flatten that
   // structure (first click would degrade the cloned styling).
   const setButtonText = (button, text) => {
+    button.querySelectorAll("svg.ai-review-icon").forEach((n) => n.remove());
+    button.removeAttribute("aria-label");
+    button.removeAttribute("title");
     const label = button.querySelector('[data-component="text"]');
-    if (label) label.textContent = text;
-    else button.textContent = text;
+    if (label) {
+      label.style.display = "";
+      label.textContent = text;
+    } else button.textContent = text;
+  };
+
+  // After a review lands GitHub replaces the text request button
+  // with a small re-request (sync) icon button. Mirror that here:
+  // clone GitHub's own octicon-sync svg from the page when present,
+  // else a hand-drawn equivalent. The text span is hidden, not
+  // destroyed, so returning to text mode restores the PRC structure.
+  const setButtonIcon = (button, label) => {
+    const content = button.querySelector('[data-component="buttonContent"]') || button;
+    content.querySelectorAll("svg.ai-review-icon").forEach((n) => n.remove());
+
+    const textSpan = button.querySelector('[data-component="text"]');
+    if (textSpan) textSpan.style.display = "none";
+
+    const source = document.querySelector('svg.octicon-sync, svg[class*="octicon-sync"]');
+    let icon;
+    if (source) {
+      icon = source.cloneNode(true);
+      icon.classList.add("ai-review-icon");
+    } else {
+      icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      icon.setAttribute("class", "octicon octicon-sync ai-review-icon");
+      icon.setAttribute("viewBox", "0 0 16 16");
+      icon.setAttribute("width", "16");
+      icon.setAttribute("height", "16");
+      icon.setAttribute("fill", "currentColor");
+      icon.innerHTML =
+        '<path d="M13.78 4.22a6.5 6.5 0 0 0-11.56.06L1.5 3.5V8h4.5l-.72-.72a5 5 0 0 1 8.5-2.5l.72-.72Z"/>' +
+        '<path d="M2.22 11.78a6.5 6.5 0 0 0 11.56-.06l.72.78V8H10l.72.72a5 5 0 0 1-8.5 2.5l-.72.72Z"/>';
+    }
+    icon.setAttribute("aria-hidden", "true");
+    content.prepend(icon);
+
+    button.setAttribute("aria-label", label);
+    button.title = label;
   };
 
   const requestReview = async (button) => {
@@ -137,7 +177,10 @@
       buttonText("Reviewing…", true);
     } else if (worker?.event === "ai_review_worker_done") {
       statusEl.textContent = `Finished ${formatTime(worker.received_at)}`;
-      buttonText("Re-request", false);
+      if (button) {
+        setButtonIcon(button, "Request AI review again");
+        button.disabled = false;
+      }
     } else if (worker?.event === "ai_review_worker_error") {
       statusEl.textContent = `Last attempt failed ${formatTime(worker.received_at)}`;
       buttonText("Re-request", false);
