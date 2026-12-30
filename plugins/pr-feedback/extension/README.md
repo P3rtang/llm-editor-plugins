@@ -10,7 +10,11 @@ requested reviewers (Copilot's pending entry is a first-party
 exception) — but its status is real: it polls the receiver's
 `/ai-review-status` (last attempt/job/worker lifecycle) every 15s
 and shows Not requested / Reviewing… / Finished / failed, with a
-Request/Re-request button.
+Request/Re-request button. Placement anchors on
+`section[aria-label="Reviewers"] ul` and inserts the row as an
+`<li>` directly after Copilot's row (hashed CSS-module classnames
+are never selected on — they change every deploy); a 1s poll
+re-injects after React re-renders wipe the node.
 
 ## Flow
 

@@ -187,39 +187,60 @@
     return row;
   };
 
+  // Anchor on the overview sidebar's Reviewers section (stable
+  // aria-label; the hashed CSS-module classnames on its children
+  // change every deploy, so never select on them). The row goes
+  // into the reviewer <ul> as an <li> right after Copilot's row —
+  // the second line, mirroring the native layout.
+  const reviewersList = () => document.querySelector('section[aria-label="Reviewers"] ul');
+
+  const copilotListItem = (list) =>
+    list?.querySelector('a[href="/apps/copilot-pull-request-reviewer"]')?.closest("li") || null;
+
   const sidebarReviewersSection = () => {
-    const headings = [...document.querySelectorAll("h2, h3")];
+    const byLabel = document.querySelector('section[aria-label="Reviewers"]');
+    if (byLabel) return byLabel;
+    const headings = [...document.querySelectorAll("h2, h3, h4")];
     const heading = headings.find((h) => h.textContent.trim() === "Reviewers");
-    return heading?.closest("div") || null;
+    return heading?.closest("section, div") || null;
   };
 
   const inject = () => {
     if (!repoAndPr() || document.getElementById(ROW_ID)) return;
 
-    const section = sidebarReviewersSection();
+    const list = reviewersList();
     const row = makeRow();
 
-    if (section) {
-      section.appendChild(row);
+    if (list) {
+      const li = document.createElement("li");
+      li.appendChild(row);
+      const copilot = copilotListItem(list);
+      if (copilot?.nextSibling) {
+        list.insertBefore(li, copilot.nextSibling);
+      } else {
+        list.appendChild(li);
+      }
     } else {
-      row.style.cssText +=
-        ";position:fixed;right:16px;bottom:16px;z-index:9999;background:#ffffff;" +
-        "border:1px solid #d0d7de;border-radius:6px;padding:8px 12px;min-width:240px";
-      document.body.appendChild(row);
+      const section = sidebarReviewersSection();
+      if (section) {
+        section.appendChild(row);
+      } else {
+        row.style.cssText +=
+          ";position:fixed;right:16px;bottom:16px;z-index:9999;background:#ffffff;" +
+          "border:1px solid #d0d7de;border-radius:6px;padding:8px 12px;min-width:240px";
+        document.body.appendChild(row);
+      }
     }
 
     refreshRowStatus();
   };
 
   inject();
-  // GitHub is a SPA: re-inject on navigation and when the sidebar
-  // hydrates after document_idle. Cheap polling stops once placed;
-  // status then refreshes every 15s while the row is on the page.
-  const timer = setInterval(() => {
-    inject();
-    if (document.getElementById(ROW_ID)) clearInterval(timer);
-  }, 500);
-  setTimeout(() => clearInterval(timer), 15000);
+  // GitHub is a SPA: React re-renders (e.g. when a review lands)
+  // wipe injected nodes, and the sidebar hydrates late. Poll every
+  // second for the page's lifetime and re-inject when missing;
+  // status refreshes every 15s.
+  setInterval(inject, 1000);
   setInterval(refreshRowStatus, 15000);
   addEventListener("popstate", inject);
 })();
