@@ -93,7 +93,11 @@ APPROVE, which is a backend decision, not an extension one).
   once the window passes; tighten with a worker-side SHA check
   later.
 - Worker requires the repo cloned at `~/projects/<repo-name>` and
-  a working headless OpenCode + GitHub MCP setup.
+  a working headless OpenCode + GitHub MCP setup. Review content
+  follows the generalized `../review-template.md` (severity
+  taxonomy, evidence rules, summary/inline formats), with an
+  optional per-repo `.ai-review.md` overlay; `AI_REVIEW_MODEL`
+  pins the session model.
 - No formal approval: COMMENT reviews only until a distinct
   reviewer identity exists.
 
