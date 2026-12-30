@@ -40,13 +40,22 @@
     if (el) el.onclick = () => el.remove();
   };
 
+  // GitHub's PRC buttons nest the label in a [data-component=text]
+  // span; setting textContent on the button would flatten that
+  // structure (first click would degrade the cloned styling).
+  const setButtonText = (button, text) => {
+    const label = button.querySelector('[data-component="text"]');
+    if (label) label.textContent = text;
+    else button.textContent = text;
+  };
+
   const requestReview = async (button) => {
     const target = repoAndPr();
     if (!target) return;
 
     button.disabled = true;
-    const original = button.textContent;
-    button.textContent = "AI review requested…";
+    const original = button.textContent.trim();
+    setButtonText(button, "AI review requested…");
 
     try {
       // Via the background script: page-context fetches are subject
@@ -79,7 +88,7 @@
       setStatus(`AI review request failed: ${err.message}`);
     } finally {
       button.disabled = false;
-      button.textContent = original;
+      setButtonText(button, original);
       clearStatusSoon();
     }
   };
@@ -118,7 +127,7 @@
     const { last_attempt: attempt, last_job: job, last_worker_event: worker } = result.body;
     const buttonText = (text, disabled) => {
       if (button) {
-        button.textContent = text;
+        setButtonText(button, text);
         button.disabled = disabled;
       }
     };
@@ -147,43 +156,100 @@
     }
   };
 
-  const makeRow = () => {
-    const row = document.createElement("div");
+  // Tokens of el's class list containing needle (hashed
+  // CSS-module names like reviewerName__kuuPXF): copied from the
+  // live Copilot/user rows at runtime so our row tracks GitHub's
+  // current styling across deploys instead of hardcoding hashes.
+  const classTokensWith = (el, needle) =>
+    el ? [...el.classList].filter((c) => c.includes(needle)).join(" ") : "";
+
+  const makeRow = (list) => {
+    const copilotLi = copilotListItem(list);
+    const userLi = list
+      ? [...list.querySelectorAll(":scope > li")].find((li) => li.querySelector('[class*="statusDescription"]'))
+      : null;
+
+    const row = document.createElement("li");
     row.id = ROW_ID;
-    row.style.cssText = "display:flex;align-items:center;gap:8px;padding:6px 0";
+    if (copilotLi) {
+      row.className = [...copilotLi.classList].filter((c) => !c.startsWith("withEffortMenu")).join(" ");
+    } else {
+      row.style.cssText = "display:flex;align-items:center;gap:8px;padding:6px 0";
+    }
+
+    const column = document.createElement("span");
+    const columnClass =
+      classTokensWith(userLi?.querySelector('[class*="reviewerIdentityColumn"]'), "reviewerIdentityColumn") ||
+      classTokensWith(copilotLi?.querySelector('[class*="reviewerIdentityGroup"]'), "reviewerIdentityGroup");
+    if (columnClass) column.className = columnClass;
+
+    const identity = document.createElement("span");
+    const identityClass =
+      classTokensWith(copilotLi?.querySelector('[class*="reviewerIdentity__"]'), "reviewerIdentity__") ||
+      classTokensWith(userLi?.querySelector('[class*="reviewerIdentity__"]'), "reviewerIdentity__");
+    if (identityClass) identity.className = identityClass;
+
+    const avatarWrap = document.createElement("span");
+    const avatarClass =
+      classTokensWith(copilotLi?.querySelector('[class*="reviewerAvatar__"]'), "reviewerAvatar__") ||
+      classTokensWith(userLi?.querySelector('[class*="reviewerAvatar__"]'), "reviewerAvatar__");
+    if (avatarClass) avatarWrap.className = avatarClass;
 
     const avatar = document.createElement("span");
     avatar.textContent = "AI";
     avatar.style.cssText =
-      "display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;" +
-      "border-radius:50%;background:#1f883d;color:#fff;font-size:10px;font-weight:700;flex:none";
-
-    const text = document.createElement("span");
-    text.style.cssText = "display:flex;flex-direction:column;line-height:1.25;min-width:0";
+      "display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;" +
+      "border-radius:50%;background:#1f883d;color:#fff;font-size:9px;font-weight:700;flex:none";
+    avatarWrap.appendChild(avatar);
 
     const name = document.createElement("span");
+    const nameClass =
+      classTokensWith(copilotLi?.querySelector('[class*="reviewerName__"]'), "reviewerName__") ||
+      classTokensWith(userLi?.querySelector('[class*="reviewerName__"]'), "reviewerName__");
+    if (nameClass) name.className = nameClass;
     name.textContent = "AI review (local OpenCode)";
-    name.style.cssText = "font-weight:600;font-size:12px";
+
+    identity.append(avatarWrap, name);
 
     const status = document.createElement("span");
     status.id = ROW_STATUS_ID;
     status.textContent = "Not requested";
-    status.style.cssText = "font-size:11px;color:#57606a";
+    const statusClass = classTokensWith(userLi?.querySelector('[class*="statusDescription__"]'), "statusDescription__");
+    if (statusClass) {
+      status.className = statusClass;
+      status.style.display = "block";
+    } else {
+      status.style.cssText = "font-size:11px;color:#57606a;display:block";
+    }
 
-    text.append(name, status);
+    column.append(identity, status);
 
-    const button = document.createElement("button");
+    // Reuse Copilot's Request button node (classes included) when
+    // present — identical link-variant styling, right-aligned like
+    // the native row. The clone loses GitHub's handlers; ours is
+    // attached below.
+    const copilotButton = copilotLi?.querySelector('button[class*="requestButton"]');
+    let button;
+    if (copilotButton) {
+      button = copilotButton.cloneNode(true);
+      button.removeAttribute("id");
+      button.removeAttribute("aria-labelledby");
+      button.removeAttribute("data-telemetry-action");
+      setButtonText(button, "Request");
+    } else {
+      button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn btn-sm";
+      button.textContent = "Request";
+    }
     button.id = BUTTON_ID;
-    button.type = "button";
-    button.className = "btn btn-sm";
-    button.textContent = "Request";
     button.style.marginLeft = "auto";
     button.addEventListener("click", async () => {
       await requestReview(button);
       refreshRowStatus();
     });
 
-    row.append(avatar, text, button);
+    row.append(column, button);
     return row;
   };
 
@@ -209,26 +275,28 @@
     if (!repoAndPr() || document.getElementById(ROW_ID)) return;
 
     const list = reviewersList();
-    const row = makeRow();
+    const row = makeRow(list);
 
     if (list) {
-      const li = document.createElement("li");
-      li.appendChild(row);
       const copilot = copilotListItem(list);
       if (copilot?.nextSibling) {
-        list.insertBefore(li, copilot.nextSibling);
+        list.insertBefore(row, copilot.nextSibling);
       } else {
-        list.appendChild(li);
+        list.appendChild(row);
       }
     } else {
       const section = sidebarReviewersSection();
       if (section) {
-        section.appendChild(row);
+        const wrapper = document.createElement("div");
+        wrapper.appendChild(row);
+        section.appendChild(wrapper);
       } else {
-        row.style.cssText +=
-          ";position:fixed;right:16px;bottom:16px;z-index:9999;background:#ffffff;" +
+        const card = document.createElement("div");
+        card.style.cssText =
+          "position:fixed;right:16px;bottom:16px;z-index:9999;background:#ffffff;" +
           "border:1px solid #d0d7de;border-radius:6px;padding:8px 12px;min-width:240px";
-        document.body.appendChild(row);
+        card.appendChild(row);
+        document.body.appendChild(card);
       }
     }
 
